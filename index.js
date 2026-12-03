@@ -1,3 +1,6 @@
+const dns = require('dns');
+dns.setServers(['8.8.8.8', '1.1.1.1']);
+
 const express = require('express');
 const mongoose = require('mongoose');
 const pino = require('pino');
@@ -13,13 +16,14 @@ const {
 const app = express();
 app.use(express.json());
 
-// Environment Variables
-const MONGO_URI = process.env.MONGO_URI;
-const GEMINI_API_KEY = process.env.GEMINI_API_KEY;
-const BOT_NUMBER = process.env.BOT_NUMBER; // Jis number se bot chalana hai (e.g. 919876543210)
-
-// Maa aur Pitaji ke numbers (91 ke saath, bina + ke)
-const PARENTS_NUMBERS = ['91XXXXXXXXXX', '91YYYYYYYYYY'];
+// Environment Variables (Render dashboard me set karne hain)
+const MONGO_URI = process.env.MONGO_URI?.trim();
+const GEMINI_API_KEY = process.env.GEMINI_API_KEY?.trim();
+const BOT_NUMBER = (process.env.BOT_NUMBER || '').replace(/[^0-9]/g, '');
+const PARENTS_NUMBERS = (process.env.PARENTS_NUMBERS || '')
+  .split(',')
+  .map((num) => num.replace(/[^0-9]/g, ''))
+  .filter(Boolean);
 
 // Schemas
 const WalletSchema = new mongoose.Schema({
@@ -82,6 +86,7 @@ async function useMongoAuth() {
 }
 
 let sock;
+let isWhatsAppReady = false;
 
 async function startWhatsApp() {
   const { state, saveCreds } = await useMongoAuth();
@@ -113,10 +118,12 @@ async function startWhatsApp() {
 
   sock.ev.on('connection.update', ({ connection, lastDisconnect }) => {
     if (connection === 'close') {
+      isWhatsAppReady = false;
       const shouldReconnect =
         lastDisconnect?.error?.output?.statusCode !== DisconnectReason.loggedOut;
       if (shouldReconnect) startWhatsApp();
     } else if (connection === 'open') {
+      isWhatsAppReady = true;
       console.log('WhatsApp Connected Successfully!');
     }
   });
@@ -181,11 +188,15 @@ app.post('/fampay-webhook', async (req, res) => {
       `Abhi Total Balance: ₹${wallet.balance}\n` +
       `Total Investment: ₹${wallet.totalInvested}`;
 
-    for (const num of PARENTS_NUMBERS) {
-      await sock.sendMessage(`${num}@s.whatsapp.net`, { text: msg });
+    if (isWhatsAppReady && sock) {
+      for (const num of PARENTS_NUMBERS) {
+        await sock.sendMessage(`${num}@s.whatsapp.net`, { text: msg });
+      }
+    } else {
+      console.log('WhatsApp not ready yet, skipped sending:', msg);
     }
 
-    res.status(200).send('Sent to parents');
+    res.status(200).send('Updated & Sent');
   } catch (err) {
     console.error('Webhook Error:', err);
     res.status(500).send('Error');
@@ -193,10 +204,17 @@ app.post('/fampay-webhook', async (req, res) => {
 });
 
 const PORT = process.env.PORT || 3000;
-mongoose.connect(MONGO_URI).then(() => {
-  console.log('MongoDB Connected');
-  app.listen(PORT, () => {
-    console.log(`Server running on ${PORT}`);
-    startWhatsApp();
+mongoose
+  .connect(MONGO_URI)
+  .then(() => {
+    console.log('MongoDB Connected');
+    app.listen(PORT, () => {
+      console.log(`Server running on ${PORT}`);
+      startWhatsApp();
+    });
+  })
+  .catch((err) => {
+    console.error('MongoDB Connection Failed! Check MONGO_URI:', err.message);
+    process.exit(1);
   });
-});
+              
